@@ -270,7 +270,8 @@ private:
     void HandleTrajectory(const std::string &grasp,
                           const trajectory_msgs::msg::JointTrajectory &message)
     {
-        if (command_active_.load())
+        const std::scoped_lock lock(terminal_mutex_);
+        if (command_active_)
         {
             RCLCPP_WARN_THROTTLE(get_logger(), steady_clock_, 2000,
                                  "Ignoring grasp topic while an action is active");
@@ -306,12 +307,14 @@ private:
                         trajectory.error.c_str());
             return rclcpp_action::GoalResponse::REJECT;
         }
-        if (command_active_.exchange(true))
+        const std::scoped_lock lock(terminal_mutex_);
+        if (command_active_)
         {
             RCLCPP_WARN(get_logger(), "Rejecting '%s' because another action is active",
                         grasp.c_str());
             return rclcpp_action::GoalResponse::REJECT;
         }
+        command_active_ = true;
         cancel_requested_.store(false);
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
     }
@@ -344,7 +347,8 @@ private:
     }
 
     void Finish(const std::shared_ptr<TrajectoryGoalHandle> &goal_handle,
-                rclcpp_action::ResultCode code, TrajectoryAction::Result::SharedPtr result)
+                rclcpp_action::ResultCode code, TrajectoryAction::Result::SharedPtr result,
+                bool target_uncertain = false)
     {
         if (!result)
         {
@@ -370,6 +374,8 @@ private:
                 code == rclcpp_action::ResultCode::SUCCEEDED ? goal_handle->succeed(result)
                                                              : goal_handle->abort(result);
             }
+            // Clients can receive the result before the terminal call returns.
+            command_active_ = target_uncertain;
             return;
         }
     }
@@ -445,7 +451,8 @@ private:
             {
                 if (!rclcpp::ok() || stop_token.stop_requested())
                 {
-                    command_active_.store(false);
+                    const std::scoped_lock lock(terminal_mutex_);
+                    command_active_ = false;
                     return;
                 }
             }
@@ -474,7 +481,8 @@ private:
             {
                 if (!rclcpp::ok())
                 {
-                    command_active_.store(false);
+                    const std::scoped_lock lock(terminal_mutex_);
+                    command_active_ = false;
                     return;
                 }
                 const auto now = std::chrono::steady_clock::now();
@@ -510,11 +518,8 @@ private:
             {
                 RCLCPP_ERROR(get_logger(), "Grasp trajectory failed: %s", error.what());
             }
-            Finish(goal_handle, rclcpp_action::ResultCode::ABORTED, ErrorResult(error.what()));
-        }
-        if (!target_uncertain)
-        {
-            command_active_.store(false);
+            Finish(goal_handle, rclcpp_action::ResultCode::ABORTED, ErrorResult(error.what()),
+                   target_uncertain);
         }
     }
 
@@ -526,7 +531,7 @@ private:
     rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
     mutable std::mutex state_mutex_;
     ControllerState::SharedPtr controller_state_;
-    std::atomic_bool command_active_{false};
+    bool command_active_{false};
     std::atomic_bool cancel_requested_{false};
     std::mutex terminal_mutex_;
     rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr trajectory_publisher_;

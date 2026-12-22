@@ -126,16 +126,14 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
 
     def execute_target(goal_handle):
         behavior = target_behavior
-        target_goals.append(goal_handle.request)
+        target_goals.append(goal_handle)
         result = FollowJointTrajectory.Result()
         result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
         if behavior == 'succeed':
-            feedback = FollowJointTrajectory.Feedback()
-            feedback.joint_names = ['finger_b_joint', 'finger_a_joint']
-            feedback.desired.positions = [0.4, 0.8]
-            feedback.actual.positions = [0.16, 0.32]
-            goal_handle.publish_feedback(feedback)
             goal_handle.succeed()
+        elif behavior == 'abort':
+            result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+            goal_handle.abort()
         else:
             target_started.set()
             deadline = time.monotonic() + 3.0
@@ -258,11 +256,29 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
                 action_goal, feedback_callback=feedback_messages.append
             ))
 
+        def check_handoff(after):
+            # The result itself must be sufficient to submit another grasp.
+            nonlocal target_behavior
+            target_behavior = 'succeed'
+            successor = _result(node, second_client.send_goal_async(action_goal))
+            assert successor.accepted, f'Next goal rejected after {after}'
+            reply = _result(node, successor.get_result_async())
+            assert reply.status == GoalStatus.STATUS_SUCCEEDED
+            assert reply.result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
+
         goal_handle = send_goal('succeed')
         assert goal_handle.accepted
         action_result = _result(node, goal_handle.get_result_async(), timeout_sec=5.0)
         assert action_result.status == GoalStatus.STATUS_SUCCEEDED
         assert action_result.result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
+        check_handoff('success')
+
+        goal_handle = send_goal('abort')
+        assert goal_handle.accepted
+        aborted = _result(node, goal_handle.get_result_async())
+        assert aborted.status == GoalStatus.STATUS_ABORTED
+        assert aborted.result.error_code == FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+        check_handoff('abort')
 
         goal_handle = send_goal('reject')
         assert goal_handle.accepted
@@ -273,23 +289,43 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
             == FollowJointTrajectory.Result.INVALID_GOAL
         )
         assert 'target controller rejected the goal' in rejected_result.result.error_string
+        check_handoff('rejection')
 
         for behavior in ('cancel', 'unconfirmed_cancel'):
             goal_handle = send_goal(behavior)
             assert goal_handle.accepted
             assert target_started.wait(timeout=2.0)
             if behavior == 'cancel':
+                assert not _result(node, second_client.send_goal_async(action_goal)).accepted
+                # Exercise feedback while the goal is executing, before any terminal result.
+                feedback = FollowJointTrajectory.Feedback()
+                feedback.joint_names = ['finger_b_joint', 'finger_a_joint']
+                feedback.desired.positions = [0.4, 0.8]
+                feedback.actual.positions = [0.16, 0.32]
+                target_goals[-1].publish_feedback(feedback)
                 output_count = len(outputs)
                 command_publisher.publish(command)
                 _spin_for(node, 0.15)
                 assert len(outputs) == output_count
             canceled = _result(node, goal_handle.cancel_goal_async())
             assert len(canceled.goals_canceling) == 1
+            if behavior == 'unconfirmed_cancel':
+                assert not _result(node, second_client.send_goal_async(action_goal)).accepted
             result = _result(node, goal_handle.get_result_async(), timeout_sec=5.0)
             assert result.status == GoalStatus.STATUS_CANCELED
+            if behavior == 'cancel':
+                check_handoff('confirmed cancellation')
 
         assert 'did not confirm a terminal state' in result.result.error_string
+        # The cancellation timeout exceeds the state timeout. Rule out stale-state rejection.
+        state.header.stamp = node.get_clock().now().to_msg()
+        state_publisher.publish(state)
+        _spin_for(node, 0.05)
         assert not send_goal('succeed').accepted
+        assert not _result(node, second_client.send_goal_async(action_goal)).accepted
+        command_publisher.publish(command)
+        _spin_for(node, 0.15)
+        assert len(outputs) == output_count
     finally:
         release_target.set()
         target_executor.shutdown(timeout_sec=5.0)
@@ -321,7 +357,7 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
     assert trajectory.joint_names == ['finger_a_joint', 'finger_b_joint']
     expected = [[1.0, 1.0]] if source == 'output' else [[0.8, 0.4], [1.0, 1.0]]
     assert [list(point.positions) for point in trajectory.points] == expected
-    assert target_goals[0].trajectory == trajectory
+    assert target_goals[0].request.trajectory == trajectory
     assert len(feedback_messages) == 1
     feedback = feedback_messages[0].feedback
     assert feedback.joint_names == ['synergy']

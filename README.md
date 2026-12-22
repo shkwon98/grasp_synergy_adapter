@@ -140,8 +140,7 @@ to finish before sending another command.
    `feedback.positions` from `target/controller_state`. The projected
    coordinate alone cannot confirm that the hand is there.
 3. Only then send a command to the next endpoint. For actions, check that
-   the adapter accepted the new goal. It can briefly reject a goal after
-   reporting the previous result.
+   the adapter accepted the new goal.
 
 If the paths share no posture, use a separately validated transition.
 The adapter does not plan transitions between profiles or check for collisions.
@@ -212,6 +211,15 @@ separately.
 Topic commands use last-writer-wins behavior while no action is active.
 Only one action may run across all grasp endpoints. During an active action,
 the adapter rejects other action goals and ignores topic commands.
+After success, failure, or confirmed cancellation, you can send the next
+goal as soon as you receive the result. A cancel acknowledgement alone
+does not establish completion.
+
+If the downstream controller fails to confirm a terminal state within two
+seconds of the cancel request, the adapter reports an error and keeps all
+action and topic commands blocked, even if the action status is `CANCELED`.
+Check the result's `error_string` and verify that the controller has stopped
+before restarting the adapter.
 
 The selected position array must match `joint_names` and provide a finite
 position for every configured joint. Missing, future-dated, stale (older than
