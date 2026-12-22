@@ -48,9 +48,10 @@ def test_missing_required_parameters_exit_with_error():
     assert 'not initialized' in result.stdout + result.stderr
 
 
-def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path):
+@pytest.mark.parametrize('source', [None, 'output'])
+def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source):
     # ponytail: share one ROS process; split if scenarios need independent execution.
-    suffix = str(os.getpid())
+    suffix = f'{os.getpid()}_{source}'
     namespace = f'/grasp_adapter_test_{suffix}'
     target = f'/grasp_adapter_target_{suffix}'
     executable = (
@@ -77,6 +78,7 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path):
             '--ros-args',
             '--params-file',
             str(config),
+            *(['-p', f'start_state_source:={source}'] if source else []),
             '-r',
             f'__ns:={namespace}',
             '-r',
@@ -196,6 +198,20 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path):
 
         state.joint_names = ['finger_b_joint', 'finger_a_joint']
         state.feedback.positions = [0.16, 0.32]
+        if source == 'output':
+            for invalid in ([], [0.7], [0.7, float('nan')]):
+                state.output.positions = invalid
+                state.header.stamp = node.get_clock().now().to_msg()
+                state_publisher.publish(state)
+                _spin_for(node, 0.05)
+                command_publisher.publish(command)
+                _spin_for(node, 0.15)
+                assert not outputs
+            invalid_goal = FollowJointTrajectory.Goal(trajectory=command)
+            assert not _result(node, action_client.send_goal_async(invalid_goal)).accepted
+
+        # Feedback projects to 0.2, output to 0.75, on opposite sides of the knot.
+        state.output.positions = [0.7, 0.9]
         state.header.stamp = node.get_clock().now().to_msg()
         state.header.stamp.sec -= 1
         state_publisher.publish(state)
@@ -213,6 +229,19 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path):
 
         deadline = time.monotonic() + 2.0
         while not outputs:
+            assert time.monotonic() < deadline
+            rclpy.spin_once(node, timeout_sec=0.05)
+
+        # On reversal only the output-based plan should retrace the 0.5 knot.
+        reverse = JointTrajectory(joint_names=['synergy'])
+        opening = JointTrajectoryPoint(positions=[0.0])
+        opening.time_from_start.sec = 10
+        reverse.points = [opening]
+        state.header.stamp = node.get_clock().now().to_msg()
+        state_publisher.publish(state)
+        command_publisher.publish(reverse)
+        deadline = time.monotonic() + 2.0
+        while len(outputs) < 2:
             assert time.monotonic() < deadline
             rclpy.spin_once(node, timeout_sec=0.05)
 
@@ -279,12 +308,19 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path):
         output, _ = process.communicate(timeout=5.0)
 
     assert process.returncode == 0, output
-    trajectory = outputs[-1]
+    trajectory, reversal = outputs
+    assert list(reversal.points[-1].positions) == [0.0, 0.0]
+    if source == 'output':
+        assert len(reversal.points) == 2
+        knot = reversal.points[0]
+        assert list(knot.positions) == [0.8, 0.4]
+        assert knot.time_from_start.sec == 3
+        assert knot.time_from_start.nanosec == 333333333
+    else:
+        assert len(reversal.points) == 1
     assert trajectory.joint_names == ['finger_a_joint', 'finger_b_joint']
-    assert [list(point.positions) for point in trajectory.points] == [
-        [0.8, 0.4],
-        [1.0, 1.0],
-    ]
+    expected = [[1.0, 1.0]] if source == 'output' else [[0.8, 0.4], [1.0, 1.0]]
+    assert [list(point.positions) for point in trajectory.points] == expected
     assert target_goals[0].trajectory == trajectory
     assert len(feedback_messages) == 1
     feedback = feedback_messages[0].feedback
@@ -315,3 +351,16 @@ def test_discovered_knots_reject_invalid_coordinates(tmp_path, coordinate, error
     )
     assert result.returncode != 0
     assert error in result.stdout + result.stderr
+
+
+def test_reject_invalid_start_state_source():
+    name = 'grasp_synergy_adapter'
+    executable = Path(get_package_prefix(name)) / 'lib' / name / name
+    example = Path(get_package_share_directory(name)) / 'config' / 'example.yaml'
+    result = subprocess.run(
+        [str(executable), '--ros-args', '--params-file', str(example),
+         '-p', 'start_state_source:=reference'],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    assert result.returncode != 0
+    assert "start_state_source must be 'feedback' or 'output'" in result.stdout + result.stderr

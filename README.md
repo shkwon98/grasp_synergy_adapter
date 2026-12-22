@@ -161,6 +161,7 @@ Trajectory and state topics use reliable QoS with depth 1. Remap all three
 | `synergy_joint` | string | Required, nonempty; must not duplicate a physical joint name |
 | `joints` | string array | Required, nonempty, unique physical joint names |
 | `state_timeout_sec` | double | Required, finite, greater than zero; seconds |
+| `start_state_source` | string | Optional, `feedback` (default) or `output`. Read-only after startup. |
 | `coordinate` (per knot) | double | Finite, unique within the profile; minimum `0.0`, maximum `1.0` |
 | `positions` (per knot) | double array | One finite value per physical joint; radians or metres |
 
@@ -169,17 +170,39 @@ Grasp and knot names must be valid ROS name tokens.
 
 ## Command behavior
 
-The adapter projects the latest measured joint positions onto the selected
-grasp path. It expands each input trajectory point into physical joint
-positions and inserts every crossed knot with a proportional timestamp,
-in both opening and closing directions.
+For both topics and actions, the adapter projects the selected field of
+the latest `target/controller_state` onto the grasp path to start the first
+segment. Subsequent segments start at the preceding input point. It inserts
+each knot strictly between the segment endpoints with a proportional
+timestamp, in either direction.
+
+### Choosing the start position
+
+- Keep `feedback` for a controller that interpolates from measured positions.
+  This preserves the behavior of existing configurations.
+- Set `start_state_source: output` under `ros__parameters` when the controller
+  starts from its last position command and publishes it in `output.positions`.
+  For example, check the downstream Jazzy Joint Trajectory Controller's
+  [interpolation settings](https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/parameters.html)
+  and its state message before using this mode. The adapter does not change
+  the controller settings.
+
+On reversal toward 0.20, a measurement of 0.36 skips a knot at 0.40.
+An output of 0.45 includes it. The controller's current reference can differ
+from its output. Neither the previous goal nor `reference` is a source option.
+Action feedback still projects the controller's desired and actual positions
+separately.
 
 Topic commands use last-writer-wins behavior while no action is active.
 Only one action may run across all grasp endpoints. During an active action,
 the adapter rejects other action goals and ignores topic commands.
 
-Commands are rejected until downstream feedback is available for every
-configured joint and is no older than `state_timeout_sec`.
+The selected position array must match `joint_names` and provide a finite
+position for every configured joint. Missing, future-dated, stale (older than
+`state_timeout_sec`), or invalid state prevents forwarding. There is no
+fallback to a different field. Ignoring a command does not stop an ongoing
+trajectory. Even a fresh sample can lag the controller by the time a new
+trajectory takes effect, especially near a knot.
 
 ## Launch integration
 

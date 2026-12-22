@@ -19,6 +19,7 @@
 
 #include <control_msgs/action/follow_joint_trajectory.hpp>
 #include <control_msgs/msg/joint_trajectory_controller_state.hpp>
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <trajectory_msgs/msg/joint_trajectory.hpp>
@@ -43,6 +44,7 @@ public:
           synergy_joint_(RequiredString("synergy_joint")),
           joints_(RequiredStringArray("joints")),
           state_timeout_sec_(RequiredPositiveDouble("state_timeout_sec")),
+          start_state_source_(StartStateSource()),
           model_(LoadGrasps())
     {
         ValidateJoints();
@@ -78,6 +80,21 @@ private:
         rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr subscription;
         rclcpp_action::Server<TrajectoryAction>::SharedPtr action_server;
     };
+
+    std::string StartStateSource()
+    {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.read_only = true;
+        descriptor.description =
+            "Controller state field used to start the first trajectory segment";
+        const auto source =
+            declare_parameter<std::string>("start_state_source", "feedback", descriptor);
+        if (source != "feedback" && source != "output")
+        {
+            throw std::invalid_argument("start_state_source must be 'feedback' or 'output'");
+        }
+        return source;
+    }
 
     std::string RequiredString(const std::string &name)
     {
@@ -234,18 +251,20 @@ private:
         {
             return std::nullopt;
         }
-        const auto positions = OrderedPositions(state->joint_names, state->feedback.positions);
-        return positions ? model_.Project(grasp, *positions) : std::nullopt;
+        const auto &start = start_state_source_ == "output" ? state->output : state->feedback;
+        return ProjectPositions(grasp, state->joint_names, start.positions);
     }
 
     TrajectoryExpansion ExpandFromCurrent(
         const std::string &grasp, const trajectory_msgs::msg::JointTrajectory &trajectory) const
     {
         const auto coordinate = CurrentCoordinate(grasp);
-        return coordinate ? ExpandTrajectory(model_, grasp, synergy_joint_, joints_, trajectory,
-                                             *coordinate)
-                          : TrajectoryExpansion{std::nullopt,
-                                                "target/controller_state is missing or stale"};
+        return coordinate
+                   ? ExpandTrajectory(model_, grasp, synergy_joint_, joints_, trajectory,
+                                      *coordinate)
+                   : TrajectoryExpansion{
+                         std::nullopt, "target/controller_state is missing, stale or has invalid " +
+                                           start_state_source_ + ".positions"};
     }
 
     void HandleTrajectory(const std::string &grasp,
@@ -355,9 +374,9 @@ private:
         }
     }
 
-    std::optional<double> ProjectFeedback(const std::string &grasp,
-                                          const std::vector<std::string> &joint_names,
-                                          const std::vector<double> &positions) const
+    std::optional<double> ProjectPositions(const std::string &grasp,
+                                           const std::vector<std::string> &joint_names,
+                                           const std::vector<double> &positions) const
     {
         const auto ordered = OrderedPositions(joint_names, positions);
         return ordered ? model_.Project(grasp, *ordered) : std::nullopt;
@@ -378,8 +397,9 @@ private:
         output->actual.time_from_start = feedback.actual.time_from_start;
         output->error.time_from_start = feedback.error.time_from_start;
         const auto desired =
-            ProjectFeedback(grasp, feedback.joint_names, feedback.desired.positions);
-        const auto actual = ProjectFeedback(grasp, feedback.joint_names, feedback.actual.positions);
+            ProjectPositions(grasp, feedback.joint_names, feedback.desired.positions);
+        const auto actual =
+            ProjectPositions(grasp, feedback.joint_names, feedback.actual.positions);
         if (desired)
         {
             output->desired.positions = {*desired};
@@ -501,6 +521,7 @@ private:
     const std::string synergy_joint_;
     const std::vector<std::string> joints_;
     const double state_timeout_sec_;
+    const std::string start_state_source_;
     const GraspModel model_;
     rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
     mutable std::mutex state_mutex_;
