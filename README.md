@@ -127,8 +127,24 @@ ros2 action send_goal \
   --feedback
 ```
 
-The endpoint selects the grasp profile. When switching profiles, first command
-`0.0` on the new endpoint to approach its preparation posture.
+### Switching profiles
+
+Each endpoint selects a grasp path. The same coordinate can represent
+different joint positions on different paths. Wait for any active action
+to finish before sending another command.
+
+1. Return to a posture shared by both profiles using the **current endpoint**.
+   If both paths start at the same open posture, send `0.0` to the current
+   endpoint.
+2. Wait for the hand to settle. Verify the shared posture using
+   `feedback.positions` from `target/controller_state`. The projected
+   coordinate alone cannot confirm that the hand is there.
+3. Only then send a command to the next endpoint. For actions, check that
+   the adapter accepted the new goal. It can briefly reject a goal after
+   reporting the previous result.
+
+If the paths share no posture, use a separately validated transition.
+The adapter does not plan transitions between profiles or check for collisions.
 
 ## Interfaces
 
