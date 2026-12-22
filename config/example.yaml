@@ -22,6 +22,9 @@
     synergy_joint: synergy
     joints: [finger_a_joint, finger_b_joint]
     state_timeout_sec: 0.5
+    # Default: feedback. Uncomment only for controllers that resume from their
+    # last position command and report it in controller_state.output.positions.
+    # start_state_source: output
 
     # ── Grasp profiles ───────────────────────────────────────────────
     # Each name creates one <grasp>_controller topic and action endpoint.
@@ -38,7 +41,7 @@
     #   • Adjacent knots must not have identical positions.
     #
     # Positions are linearly interpolated between knots. Crossed intermediate knots
-    # are included in the output, starting from the current projected hand state.
+    # are included in the output, starting from the projected start state.
     grasps:
       pinch:
         knots:

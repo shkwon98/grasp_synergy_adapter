@@ -2,6 +2,13 @@
 Changelog for package grasp_synergy_adapter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Fix intermittent rejection of the next action immediately after a result.
+  Unconfirmed cancellation still blocks all grasp commands.
+* Add the optional start_state_source parameter for topic and action commands.
+  The default remains feedback. Select output for last-command interpolation.
+
 0.1.0 (2026-09-18)
 ------------------
 * Discover grasp and knot names from profile parameters and sort knots by coordinate.

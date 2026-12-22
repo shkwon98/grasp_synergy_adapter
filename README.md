@@ -127,8 +127,23 @@ ros2 action send_goal \
   --feedback
 ```
 
-The endpoint selects the grasp profile. When switching profiles, first command
-`0.0` on the new endpoint to approach its preparation posture.
+### Switching profiles
+
+Each endpoint selects a grasp path. The same coordinate can represent
+different joint positions on different paths. Wait for any active action
+to finish before sending another command.
+
+1. Return to a posture shared by both profiles using the **current endpoint**.
+   If both paths start at the same open posture, send `0.0` to the current
+   endpoint.
+2. Wait for the hand to settle. Verify the shared posture using
+   `feedback.positions` from `target/controller_state`. The projected
+   coordinate alone cannot confirm that the hand is there.
+3. Only then send a command to the next endpoint. For actions, check that
+   the adapter accepted the new goal.
+
+If the paths share no posture, use a separately validated transition.
+The adapter does not plan transitions between profiles or check for collisions.
 
 ## Interfaces
 
@@ -161,6 +176,7 @@ Trajectory and state topics use reliable QoS with depth 1. Remap all three
 | `synergy_joint` | string | Required, nonempty; must not duplicate a physical joint name |
 | `joints` | string array | Required, nonempty, unique physical joint names |
 | `state_timeout_sec` | double | Required, finite, greater than zero; seconds |
+| `start_state_source` | string | Optional, `feedback` (default) or `output`. Read-only after startup. |
 | `coordinate` (per knot) | double | Finite, unique within the profile; minimum `0.0`, maximum `1.0` |
 | `positions` (per knot) | double array | One finite value per physical joint; radians or metres |
 
@@ -169,17 +185,48 @@ Grasp and knot names must be valid ROS name tokens.
 
 ## Command behavior
 
-The adapter projects the latest measured joint positions onto the selected
-grasp path. It expands each input trajectory point into physical joint
-positions and inserts every crossed knot with a proportional timestamp,
-in both opening and closing directions.
+For both topics and actions, the adapter projects the selected field of
+the latest `target/controller_state` onto the grasp path to start the first
+segment. Subsequent segments start at the preceding input point. It inserts
+each knot strictly between the segment endpoints with a proportional
+timestamp, in either direction.
+
+### Choosing the start position
+
+- Keep `feedback` for a controller that interpolates from measured positions.
+  This preserves the behavior of existing configurations.
+- Set `start_state_source: output` under `ros__parameters` when the controller
+  starts from its last position command and publishes it in `output.positions`.
+  For example, check the downstream Jazzy Joint Trajectory Controller's
+  [interpolation settings](https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/parameters.html)
+  and its state message before using this mode. The adapter does not change
+  the controller settings.
+
+On reversal toward 0.20, a measurement of 0.36 skips a knot at 0.40.
+An output of 0.45 includes it. The controller's current reference can differ
+from its output. Neither the previous goal nor `reference` is a source option.
+Action feedback still projects the controller's desired and actual positions
+separately.
 
 Topic commands use last-writer-wins behavior while no action is active.
 Only one action may run across all grasp endpoints. During an active action,
 the adapter rejects other action goals and ignores topic commands.
+After success, failure, or confirmed cancellation, you can send the next
+goal as soon as you receive the result. A cancel acknowledgement alone
+does not establish completion.
 
-Commands are rejected until downstream feedback is available for every
-configured joint and is no older than `state_timeout_sec`.
+If the downstream controller fails to confirm a terminal state within two
+seconds of the cancel request, the adapter reports an error and keeps all
+action and topic commands blocked, even if the action status is `CANCELED`.
+Check the result's `error_string` and verify that the controller has stopped
+before restarting the adapter.
+
+The selected position array must match `joint_names` and provide a finite
+position for every configured joint. Missing, future-dated, stale (older than
+`state_timeout_sec`), or invalid state prevents forwarding. There is no
+fallback to a different field. Ignoring a command does not stop an ongoing
+trajectory. Even a fresh sample can lag the controller by the time a new
+trajectory takes effect, especially near a knot.
 
 ## Launch integration
 

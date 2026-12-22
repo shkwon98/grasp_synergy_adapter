@@ -3,6 +3,7 @@ project(grasp_synergy_adapter)
 
 find_package(ament_cmake REQUIRED)
 find_package(control_msgs REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(trajectory_msgs REQUIRED)
@@ -14,6 +15,7 @@ target_include_directories(grasp_synergy_adapter PRIVATE src)
 ament_target_dependencies(
   grasp_synergy_adapter
   control_msgs
+  rcl_interfaces
   rclcpp
   rclcpp_action
   trajectory_msgs)
