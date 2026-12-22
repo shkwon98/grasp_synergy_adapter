@@ -2,8 +2,8 @@
 Changelog for package grasp_synergy_adapter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.2.0 (2026-12-22)
+------------------
 * Fix intermittent rejection of the next action immediately after a result.
   Unconfirmed cancellation still blocks all grasp commands.
 * Add the optional start_state_source parameter for topic and action commands.
