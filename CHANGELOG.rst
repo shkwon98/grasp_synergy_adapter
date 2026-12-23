@@ -2,6 +2,12 @@
 Changelog for package grasp_synergy_adapter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.2.1 (2026-12-23)
+------------------
+* Distinguish missing, future-dated, stale and invalid controller states
+  in topic and action diagnostics. Report signed state age in milliseconds
+  for timestamp failures. Command acceptance rules are unchanged.
+
 0.2.0 (2026-12-22)
 ------------------
 * Fix intermittent rejection of the next action immediately after a result.
