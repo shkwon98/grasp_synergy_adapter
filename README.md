@@ -221,12 +221,26 @@ action and topic commands blocked, even if the action status is `CANCELED`.
 Check the result's `error_string` and verify that the controller has stopped
 before restarting the adapter.
 
-The selected position array must match `joint_names` and provide a finite
-position for every configured joint. Missing, future-dated, stale (older than
-`state_timeout_sec`), or invalid state prevents forwarding. There is no
-fallback to a different field. Ignoring a command does not stop an ongoing
-trajectory. Even a fresh sample can lag the controller by the time a new
-trajectory takes effect, especially near a knot.
+The adapter checks the latest `target/controller_state` before forwarding a
+topic command or accepting an action goal. The warning identifies the first
+failed check. Time checks report `age` in milliseconds, computed as the
+adapter's ROS time minus the state header timestamp.
+
+| Warning | What to check |
+|---|---|
+| `has not been received` | Check the controller publisher and topic remapping. |
+| `is future-dated (age=-2.000000 ms)` | The state is 2 ms ahead of the adapter. Check clock synchronization and, in simulation, `use_sim_time` and `/clock` delivery. |
+| `is stale (age=502.000000 ms, timeout=500.000000 ms)` | Check the state publication rate, delivery delays and `state_timeout_sec`. |
+| `has invalid joint_names or output.positions` | Check that the selected array (`feedback.positions` or `output.positions`) matches `joint_names` and supplies a finite value for every configured joint. |
+
+The time check accepts both zero age and the exact timeout. Increasing the
+timeout cannot resolve a negative age. The adapter never falls back to the
+other position field. Invalid trajectory warnings on the topic share a
+two-second throttle, so the log may omit individual rejections.
+
+Ignoring a command does not stop an ongoing trajectory. Even a fresh sample
+can lag the controller by the time a new trajectory takes effect, especially
+near a knot.
 
 ## Launch integration
 
