@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import threading
@@ -194,6 +195,9 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
         _spin_for(node, 0.15)
         assert not outputs
 
+        invalid_goal = FollowJointTrajectory.Goal(trajectory=command)
+        assert not _result(node, action_client.send_goal_async(invalid_goal)).accepted
+
         state.joint_names = ['finger_b_joint', 'finger_a_joint']
         state.feedback.positions = [0.16, 0.32]
         if source == 'output':
@@ -205,18 +209,19 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
                 command_publisher.publish(command)
                 _spin_for(node, 0.15)
                 assert not outputs
-            invalid_goal = FollowJointTrajectory.Goal(trajectory=command)
             assert not _result(node, action_client.send_goal_async(invalid_goal)).accepted
 
         # Feedback projects to 0.2, output to 0.75, on opposite sides of the knot.
         state.output.positions = [0.7, 0.9]
-        state.header.stamp = node.get_clock().now().to_msg()
-        state.header.stamp.sec -= 1
-        state_publisher.publish(state)
-        time.sleep(0.05)
-        command_publisher.publish(command)
-        _spin_for(node, 0.15)
-        assert not outputs
+        for offset_sec in (-1, 5):
+            state.header.stamp = node.get_clock().now().to_msg()
+            state.header.stamp.sec += offset_sec
+            state_publisher.publish(state)
+            _spin_for(node, 0.05)
+            command_publisher.publish(command)
+            _spin_for(node, 0.15)
+            assert not outputs
+            assert not _result(node, action_client.send_goal_async(invalid_goal)).accepted
 
         for _ in range(3):
             state.header.stamp = node.get_clock().now().to_msg()
@@ -344,6 +349,14 @@ def test_packaged_profile_exposes_and_remaps_a_piecewise_grasp(tmp_path, source)
         output, _ = process.communicate(timeout=5.0)
 
     assert process.returncode == 0, output
+    assert 'target/controller_state has not been received' in output
+    field = source or 'feedback'
+    assert f'target/controller_state has invalid joint_names or {field}.positions' in output
+    future = re.search(r'is future-dated \(age=(-[0-9.]+) ms\)', output)
+    stale = re.search(r'is stale \(age=([0-9.]+) ms, timeout=([0-9.]+) ms\)', output)
+    assert future and -5000 <= float(future[1]) < -1000, output
+    assert stale and float(stale[1]) >= 1000 and float(stale[2]) == 500, output
+
     trajectory, reversal = outputs
     assert list(reversal.points[-1].positions) == [0.0, 0.0]
     if source == 'output':

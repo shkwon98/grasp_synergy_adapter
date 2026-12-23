@@ -233,7 +233,8 @@ private:
         return ordered;
     }
 
-    std::optional<double> CurrentCoordinate(const std::string &grasp) const
+    TrajectoryExpansion ExpandFromCurrent(
+        const std::string &grasp, const trajectory_msgs::msg::JointTrajectory &trajectory) const
     {
         ControllerState::SharedPtr state;
         {
@@ -242,29 +243,30 @@ private:
         }
         if (!state)
         {
-            return std::nullopt;
+            return {std::nullopt, "target/controller_state has not been received"};
         }
         const double age =
             (get_clock()->now() - rclcpp::Time(state->header.stamp, get_clock()->get_clock_type()))
                 .seconds();
-        if (age < 0.0 || age > state_timeout_sec_)
+        if (age < 0.0)
         {
-            return std::nullopt;
+            return {std::nullopt, "target/controller_state is future-dated (age=" +
+                                      std::to_string(age * 1000.0) + " ms)"};
+        }
+        if (age > state_timeout_sec_)
+        {
+            return {std::nullopt,
+                    "target/controller_state is stale (age=" + std::to_string(age * 1000.0) +
+                        " ms, timeout=" + std::to_string(state_timeout_sec_ * 1000.0) + " ms)"};
         }
         const auto &start = start_state_source_ == "output" ? state->output : state->feedback;
-        return ProjectPositions(grasp, state->joint_names, start.positions);
-    }
-
-    TrajectoryExpansion ExpandFromCurrent(
-        const std::string &grasp, const trajectory_msgs::msg::JointTrajectory &trajectory) const
-    {
-        const auto coordinate = CurrentCoordinate(grasp);
-        return coordinate
-                   ? ExpandTrajectory(model_, grasp, synergy_joint_, joints_, trajectory,
-                                      *coordinate)
-                   : TrajectoryExpansion{
-                         std::nullopt, "target/controller_state is missing, stale or has invalid " +
-                                           start_state_source_ + ".positions"};
+        const auto coordinate = ProjectPositions(grasp, state->joint_names, start.positions);
+        if (!coordinate)
+        {
+            return {std::nullopt, "target/controller_state has invalid joint_names or " +
+                                      start_state_source_ + ".positions"};
+        }
+        return ExpandTrajectory(model_, grasp, synergy_joint_, joints_, trajectory, *coordinate);
     }
 
     void HandleTrajectory(const std::string &grasp,
